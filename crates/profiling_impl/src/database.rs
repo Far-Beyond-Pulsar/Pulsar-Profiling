@@ -1,12 +1,22 @@
 //! SQLite database storage for profiling events
 //! Saves profiling sessions to .pulsar/profiling/flamegraph/ in the project directory
 
+use profiling_api::database::DatabaseApi;
+
 use crate::events::ProfileEvent;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
 
-/// Create the profiling database directory if it doesn't exist
-pub fn ensure_profiling_dir(project_path: &str) -> std::io::Result<PathBuf> {
+pub(crate) const API: DatabaseApi = DatabaseApi {
+    ensure_profiling_dir,
+    generate_db_filename,
+    create_database,
+    save_events,
+    load_events,
+    list_profiling_sessions,
+};
+
+fn ensure_profiling_dir(project_path: &str) -> std::io::Result<PathBuf> {
     let profiling_dir = Path::new(project_path)
         .join(".pulsar")
         .join("profiling")
@@ -16,15 +26,12 @@ pub fn ensure_profiling_dir(project_path: &str) -> std::io::Result<PathBuf> {
     Ok(profiling_dir)
 }
 
-/// Generate a database filename with timestamp
-/// Format: "flamegraph_YYYY-MM-DD_HH-MM-SS.db"
-pub fn generate_db_filename() -> String {
+fn generate_db_filename() -> String {
     let now = chrono::Local::now();
     format!("flamegraph_{}.db", now.format("%Y-%m-%d_%H-%M-%S"))
 }
 
-/// Create a new profiling database and initialize schema
-pub fn create_database(db_path: &Path) -> rusqlite::Result<Connection> {
+fn create_database(db_path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
 
     // Create schema
@@ -91,8 +98,7 @@ pub fn create_database(db_path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-/// Save events to database
-pub fn save_events(conn: &Connection, events: &[ProfileEvent]) -> rusqlite::Result<()> {
+fn save_events(conn: &Connection, events: &[ProfileEvent]) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
 
     let mut stmt = tx.prepare(
@@ -125,8 +131,7 @@ pub fn save_events(conn: &Connection, events: &[ProfileEvent]) -> rusqlite::Resu
     Ok(())
 }
 
-/// Load all events from database
-pub fn load_events(conn: &Connection) -> rusqlite::Result<Vec<ProfileEvent>> {
+fn load_events(conn: &Connection) -> rusqlite::Result<Vec<ProfileEvent>> {
     // Keep older capture files readable after the logical-scope protocol was
     // introduced. SQLite has no IF NOT EXISTS form for ADD COLUMN, so an
     // already-upgraded database simply returns a harmless duplicate error.
@@ -167,8 +172,7 @@ pub fn load_events(conn: &Connection) -> rusqlite::Result<Vec<ProfileEvent>> {
     Ok(events)
 }
 
-/// List all profiling databases in the project
-pub fn list_profiling_sessions(project_path: &str) -> std::io::Result<Vec<PathBuf>> {
+fn list_profiling_sessions(project_path: &str) -> std::io::Result<Vec<PathBuf>> {
     let profiling_dir = Path::new(project_path)
         .join(".pulsar")
         .join("profiling")

@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "crates/profiling",
-    "crates/profiling_dylib",
+    "crates/profiling_api",
+    "crates/profiling_impl",
 ]
 resolver = "2"

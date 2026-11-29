@@ -1,105 +1,92 @@
-//! Cross-process profiling: a profiled process publishes its instrumentation
-//! events through shared memory, and a viewer in another process (the
-//! editor's profiler) discovers it and pulls them without locks.
-//!
-//! # Layout
-//!
-//! Each profilable process maps one file, `<dir>/<pid>.pprof` (see
-//! [`default_dir`]; `/dev/shm` on Linux, so it never touches a disk; the
-//! temp directory on Windows and macOS, where the mapped pages stay in the
-//! page cache):
-//!
-//! - a [`HEADER_SIZE`] header: magic, version, pid, kind, name, project,
-//!   start time, a heartbeat, the control word the viewer writes, and the
-//!   ring positions;
-//! - a byte ring of `ring_capacity` bytes holding length-prefixed encoded
-//!   [`ProfileEvent`]s.
-//!
-//! # Lock-free, end to end
-//!
-//! Instrumented threads never touch shared memory: `profile_scope!` pushes
-//! onto the in-process lock-free queue exactly as before. One publisher
-//! thread per target drains that queue into the ring (the single producer)
-//! and the viewer reads it (the single consumer). Positions are monotonic
-//! byte counters; the producer publishes with a release store of
-//! `write_pos` after copying a record in, the consumer frees space with a
-//! release store of `read_pos` after copying it out. A full ring drops the
-//! record and counts it in `dropped`: the profiled process never waits.
-//!
-//! # Control
-//!
-//! Nothing is recorded until a viewer asks. The viewer claims the target
-//! (`viewer_pid`), skips anything left in the ring and sets
-//! [`CONTROL_RECORD`]; the publisher sees the change, clears and enables
-//! the in-process profiler and starts streaming. Clearing the bit disables
-//! it again. Until then the publisher only refreshes its heartbeat.
-//!
-//! # Platforms
-//!
-//! Windows, macOS and Linux alike: a file mapping (`memmap2`) shared by
-//! both processes, plain atomics for the header and ring positions (both
-//! processes run on the same machine, so the same layout and memory
-//! model), and file listing for discovery. Only two things differ per
-//! platform: the directory ([`default_dir`]) and how a target left behind
-//! by a crashed process is recognised (`is_leftover`).
-//!
-//! # Opting in
-//!
-//! A game publishes only when started with [`ARG_FLAG`] or with
-//! [`ENV_FLAG`] set ([`requested`]); the editor launches games with the
-//! variable set.
-//!
-//! # The publisher's thread
-//!
-//! The caller starts it: every function that publishes takes a spawner
-//! ([`SpawnThread`]), the way rayon's `ThreadPoolBuilder::spawn_handler`
-//! does, so a host with its own thread registry lists the thread there.
-//! [`std_thread`] starts a plain named thread.
+//! The bodies of `profiling_api::remote` (whose documentation describes the
+//! layout and the protocol), with the shared header and the ring.
 
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use memmap2::{Mmap, MmapMut};
+use profiling_api::remote::{
+    Publisher, PublisherApi, Region, RemoteApi, TargetConnection, TargetConnectionApi,
+    TargetDescription, TargetInfo, TargetInfoApi, ThreadWork, ARG_FLAG, CONTROL_RECORD,
+    CONTROL_UNCAP, DIR_ENV, ENV_FLAG, HEADER_SIZE, MAX_RING_BYTES, STALE_AFTER_MS,
+};
 
 use crate::events::ProfileEvent;
+use crate::profiler::ProfilerImpl;
 use crate::scope::init_profiler;
 
-/// Environment variable that makes a process publish itself for profiling.
-pub const ENV_FLAG: &str = "PULSAR_PROFILE";
-/// Command-line flag with the same effect.
-pub const ARG_FLAG: &str = "--pulsar-profile";
-/// Overrides [`default_dir`].
-pub const DIR_ENV: &str = "PULSAR_PROFILER_DIR";
+pub(crate) const API: RemoteApi = RemoteApi {
+    default_dir,
+    requested,
+    encode_event,
+    decode_event,
+    std_thread,
+    list_targets,
+    list_targets_in,
+    published,
+    create_target,
+    publish_loop,
+};
+
+pub(crate) const PUBLISHER_API: PublisherApi = PublisherApi {
+    finish: <Publisher as PublisherImpl>::finish,
+};
+
+pub(crate) const TARGET_INFO_API: TargetInfoApi = TargetInfoApi {
+    responsive: <TargetInfo as TargetInfoImpl>::responsive,
+    is_current_process: <TargetInfo as TargetInfoImpl>::is_current_process,
+};
+
+pub(crate) const TARGET_CONNECTION_API: TargetConnectionApi = TargetConnectionApi {
+    open: <TargetConnection as TargetConnectionImpl>::open,
+    heartbeat_age_ms: <TargetConnection as TargetConnectionImpl>::heartbeat_age_ms,
+    is_streaming: <TargetConnection as TargetConnectionImpl>::is_streaming,
+    dropped: <TargetConnection as TargetConnectionImpl>::dropped,
+    start_recording: <TargetConnection as TargetConnectionImpl>::start_recording,
+    stop_recording: <TargetConnection as TargetConnectionImpl>::stop_recording,
+    read_events: <TargetConnection as TargetConnectionImpl>::read_events,
+    finish: <TargetConnection as TargetConnectionImpl>::finish,
+};
+
+trait RegionImpl {
+    fn header(&self) -> &Header;
+    fn ring(&self) -> *mut u8;
+    fn copy_in(&self, pos: u64, bytes: &[u8]);
+    fn copy_out(&self, pos: u64, out: &mut [u8]);
+    fn push(&self, record: &[u8]) -> bool;
+}
+
+trait PublisherImpl {
+    fn finish(&mut self);
+}
+
+trait TargetInfoImpl {
+    fn responsive(&self) -> bool;
+    fn is_current_process(&self) -> bool;
+}
+
+trait TargetConnectionImpl {
+    fn open(path: &Path) -> io::Result<TargetConnection>;
+    fn heartbeat_age_ms(&self) -> u64;
+    fn is_streaming(&self) -> bool;
+    fn dropped(&self) -> u64;
+    fn start_recording(&mut self, uncap_frame_rate: bool) -> Result<(), String>;
+    fn stop_recording(&mut self);
+    fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize;
+    fn finish(&mut self);
+}
 
 const MAGIC: u64 = u64::from_le_bytes(*b"PLSRPROF");
 const VERSION: u32 = 1;
-/// Bytes reserved for the header; the ring starts here.
-pub const HEADER_SIZE: usize = 4096;
-/// Ring size of a target made by [`serve`]: at ~100 bytes an event, a few
-/// hundred thousand events of slack between two viewer reads.
-pub const DEFAULT_RING_BYTES: usize = 32 << 20;
-/// The largest ring a target file may claim. The consumer trusts the header
-/// for its copies out of the mapping, so a claim past this (or zero) is a
-/// corrupt or hostile file, not a target.
-pub const MAX_RING_BYTES: u64 = 1 << 32;
 /// How often the publisher refreshes its heartbeat while idle.
 const IDLE_POLL: Duration = Duration::from_millis(100);
 /// How often it drains the event queue while recording.
 const RECORDING_POLL: Duration = Duration::from_millis(2);
-/// A target whose heartbeat is older than this is listed as not responding.
-pub const STALE_AFTER_MS: u64 = 2_000;
-
-/// Viewer control bit: stream events.
-pub const CONTROL_RECORD: u32 = 1;
-/// Viewer control bit: lift the target's frame-rate cap while recording
-/// (see [`crate::set_uncap_frame_rate`]).
-pub const CONTROL_UNCAP: u32 = 2;
-
 #[repr(C, align(64))]
 struct Padded<T>(T);
 
@@ -147,9 +134,7 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Where targets publish: [`DIR_ENV`] if set, else `/dev/shm/pulsar-profiler`
-/// where that exists, else `<temp>/pulsar-profiler`.
-pub fn default_dir() -> PathBuf {
+fn default_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os(DIR_ENV) {
         return PathBuf::from(dir);
     }
@@ -160,9 +145,7 @@ pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("pulsar-profiler")
 }
 
-/// Whether this process was asked to publish itself ([`ENV_FLAG`] set to
-/// anything but `0`, or [`ARG_FLAG`] on the command line).
-pub fn requested() -> bool {
+fn requested() -> bool {
     std::env::var(ENV_FLAG).is_ok_and(|v| v != "0" && !v.is_empty())
         || std::env::args().any(|arg| arg == ARG_FLAG)
 }
@@ -201,8 +184,7 @@ fn put_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
     }
 }
 
-/// Encode `event` into `out` (cleared first).
-pub fn encode_event(event: &ProfileEvent, out: &mut Vec<u8>) {
+fn encode_event(event: &ProfileEvent, out: &mut Vec<u8>) {
     out.clear();
     put_u64(out, event.scope_id);
     put_u64(out, event.parent_scope_id.map_or(0, |p| p.wrapping_add(1)));
@@ -250,8 +232,7 @@ impl Reader<'_> {
     }
 }
 
-/// Decode one event encoded by [`encode_event`]. `None` if malformed.
-pub fn decode_event(bytes: &[u8]) -> Option<ProfileEvent> {
+fn decode_event(bytes: &[u8]) -> Option<ProfileEvent> {
     let mut r = Reader(bytes);
     let scope_id = r.u64()?;
     let parent = r.u64()?;
@@ -279,22 +260,7 @@ pub fn decode_event(bytes: &[u8]) -> Option<ProfileEvent> {
 
 // ---- the ring --------------------------------------------------------------------
 
-/// A mapped target file.
-struct Region {
-    ptr: *mut u8,
-    ring_capacity: u64,
-}
-
-// SAFETY: `ptr` points into a mapping that outlives the `Region` (the owner
-// keeps the map alongside it), and the region is only accessed through
-// atomics in the header and through the SPSC protocol for the ring (disjoint
-// byte ranges per side), so moving it to another thread is sound.
-unsafe impl Send for Region {}
-// SAFETY: as for `Send`: concurrent `&Region` use touches shared bytes only
-// through the header atomics, and the ring through the SPSC protocol.
-unsafe impl Sync for Region {}
-
-impl Region {
+impl RegionImpl for Region {
     fn header(&self) -> &Header {
         // SAFETY: the mapping is at least HEADER_SIZE bytes, page aligned.
         unsafe { &*(self.ptr as *const Header) }
@@ -402,31 +368,9 @@ fn validate(map: &[u8]) -> io::Result<&Header> {
 
 // ---- the publishing side ---------------------------------------------------------
 
-/// What a target says about itself.
-#[derive(Clone, Debug)]
-pub struct TargetDescription {
-    /// `"editor"`, `"game"`, ...
-    pub kind: String,
-    pub name: String,
-    pub project: String,
-}
-
-/// A running publisher. Dropping it stops the thread and removes the file.
-pub struct Publisher {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-    path: PathBuf,
-}
-
-impl Publisher {
-    /// The file other processes discover this target by.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for Publisher {
-    fn drop(&mut self) {
+impl PublisherImpl for Publisher {
+    /// The body of `Drop`.
+    fn finish(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -435,52 +379,25 @@ impl Drop for Publisher {
     }
 }
 
-/// Name of the publisher's thread, as passed to the [`SpawnThread`].
-pub const PUBLISHER_THREAD: &str = "pulsar-profiler-publisher";
-
-/// The work a publisher's thread runs.
-pub type ThreadWork = Box<dyn FnOnce() + Send + 'static>;
-
-/// Starts the publisher's thread: `(name, work)`, returning its handle.
-pub trait SpawnThread: FnOnce(&str, ThreadWork) -> io::Result<JoinHandle<()>> {}
-impl<F: FnOnce(&str, ThreadWork) -> io::Result<JoinHandle<()>>> SpawnThread for F {}
-
-/// A [`SpawnThread`] that starts a plain std thread with that name.
-pub fn std_thread(name: &str, work: ThreadWork) -> io::Result<JoinHandle<()>> {
+fn std_thread(name: &str, work: ThreadWork) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(work)
 }
 
-/// Publish this process for profiling in [`default_dir`].
-pub fn serve(description: TargetDescription, spawn: impl SpawnThread) -> io::Result<Publisher> {
-    serve_in(&default_dir(), description, DEFAULT_RING_BYTES, spawn)
+/// What `publish_process` published: the process's one publisher.
+fn published() -> &'static OnceLock<Option<Publisher>> {
+    static PUBLISHER: OnceLock<Option<Publisher>> = OnceLock::new();
+    &PUBLISHER
 }
 
-/// Publish this process in [`default_dir`] for the rest of its life (once;
-/// later calls return the first outcome and do not call `spawn`). Returns
-/// whether it is published.
-pub fn publish_process(description: TargetDescription, spawn: impl SpawnThread) -> bool {
-    static PUBLISHER: std::sync::OnceLock<Option<Publisher>> = std::sync::OnceLock::new();
-    PUBLISHER
-        .get_or_init(|| match serve(description, spawn) {
-            Ok(publisher) => Some(publisher),
-            Err(error) => {
-                eprintln!("pulsar profiler: could not publish this process: {error}");
-                None
-            }
-        })
-        .is_some()
-}
-
-/// Publish this process in `dir` with a ring of `ring_bytes`; `spawn` starts
-/// the publisher's thread.
-pub fn serve_in(
+/// Creates and maps this process's target file in `dir` with a ring of
+/// `ring_bytes`: `serve_in` up to starting the publisher's thread.
+fn create_target(
     dir: &Path,
     description: TargetDescription,
     ring_bytes: usize,
-    spawn: impl SpawnThread,
-) -> io::Result<Publisher> {
+) -> io::Result<(MmapMut, Region, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let pid = std::process::id();
     let path = dir.join(format!("{pid}.pprof"));
@@ -516,23 +433,7 @@ pub fn serve_in(
         ptr: map.as_mut_ptr(),
         ring_capacity,
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread = spawn(
-        PUBLISHER_THREAD,
-        Box::new({
-            let stop = Arc::clone(&stop);
-            move || {
-                // The mapping lives as long as the thread uses it.
-                let _map = map;
-                publish_loop(&region, &stop);
-            }
-        }),
-    )?;
-    Ok(Publisher {
-        stop,
-        thread: Some(thread),
-        path,
-    })
+    Ok((map, region, path))
 }
 
 fn publish_loop(region: &Region, stop: &AtomicBool) {
@@ -552,17 +453,17 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
             // Edge-triggered: a process that also profiles itself locally
             // (the editor) is only affected when a viewer starts or stops.
             if want {
-                profiler.clear();
-                profiler.enable();
+                ProfilerImpl::clear(profiler);
+                ProfilerImpl::enable(profiler);
             } else {
-                profiler.disable();
+                ProfilerImpl::disable(profiler);
             }
             crate::options::set_uncap_frame_rate(want && control & CONTROL_UNCAP != 0);
             recording = want;
             header.recording.store(u32::from(want), Ordering::Release);
         }
         if recording {
-            profiler.drain_pending(&mut batch);
+            ProfilerImpl::drain_pending(profiler, &mut batch);
             for event in batch.drain(..) {
                 encode_event(&event, &mut record);
                 region.push(&record);
@@ -571,7 +472,7 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
         std::thread::sleep(if recording { RECORDING_POLL } else { IDLE_POLL });
     }
     if recording {
-        profiler.disable();
+        ProfilerImpl::disable(profiler);
         crate::options::set_uncap_frame_rate(false);
     }
     header.recording.store(0, Ordering::Release);
@@ -579,31 +480,12 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
 
 // ---- the viewing side --------------------------------------------------------------
 
-/// A profilable process found by [`list_targets`].
-#[derive(Clone, Debug)]
-pub struct TargetInfo {
-    pub path: PathBuf,
-    pub pid: u32,
-    pub kind: String,
-    pub name: String,
-    pub project: String,
-    pub started_unix_ms: u64,
-    /// Milliseconds since the target's last heartbeat.
-    pub heartbeat_age_ms: u64,
-    /// The target is streaming to a viewer.
-    pub recording: bool,
-    /// The viewer that controls it, if any.
-    pub viewer_pid: Option<u32>,
-}
-
-impl TargetInfo {
-    /// The target's publisher is alive (recent heartbeat).
-    pub fn responsive(&self) -> bool {
+impl TargetInfoImpl for TargetInfo {
+    fn responsive(&self) -> bool {
         self.heartbeat_age_ms <= STALE_AFTER_MS
     }
 
-    /// This is the calling process.
-    pub fn is_current_process(&self) -> bool {
+    fn is_current_process(&self) -> bool {
         self.pid == std::process::id()
     }
 }
@@ -655,14 +537,11 @@ fn is_leftover(info: &TargetInfo) -> bool {
     }
 }
 
-/// Every profilable process in [`default_dir`], newest first.
-pub fn list_targets() -> Vec<TargetInfo> {
+fn list_targets() -> Vec<TargetInfo> {
     list_targets_in(&default_dir())
 }
 
-/// Every profilable process in `dir`, newest first. Files left behind by
-/// processes that exited are removed.
-pub fn list_targets_in(dir: &Path) -> Vec<TargetInfo> {
+fn list_targets_in(dir: &Path) -> Vec<TargetInfo> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -671,7 +550,7 @@ pub fn list_targets_in(dir: &Path) -> Vec<TargetInfo> {
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "pprof"))
         .filter_map(|path| match describe(&path) {
-            Ok(info) if !info.responsive() && is_leftover(&info) => {
+            Ok(info) if !TargetInfoImpl::responsive(&info) && is_leftover(&info) => {
                 let _ = std::fs::remove_file(&path);
                 None
             }
@@ -690,25 +569,13 @@ pub fn list_targets_in(dir: &Path) -> Vec<TargetInfo> {
     targets
 }
 
-/// A viewer's connection to one target.
-pub struct TargetConnection {
-    region: Region,
-    _map: MmapMut,
-    pid: u32,
-    /// This connection's viewer token (see `Header::viewer`).
-    token: u64,
-    owns_control: bool,
-    scratch: Vec<u8>,
-}
-
 fn next_viewer_token() -> u64 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     (u64::from(std::process::id()) << 32) | u64::from(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-impl TargetConnection {
-    /// Map the target at `path`.
-    pub fn open(path: &Path) -> io::Result<Self> {
+impl TargetConnectionImpl for TargetConnection {
+    fn open(path: &Path) -> io::Result<Self> {
         let file = open_file(path)?;
         // SAFETY: shared mapping; see `Region`.
         let mut map = unsafe { MmapMut::map_mut(&file)? };
@@ -730,12 +597,7 @@ impl TargetConnection {
         })
     }
 
-    pub fn pid(&self) -> u32 {
-        self.pid
-    }
-
-    /// Milliseconds since the target's last heartbeat.
-    pub fn heartbeat_age_ms(&self) -> u64 {
+    fn heartbeat_age_ms(&self) -> u64 {
         now_unix_ms().saturating_sub(
             self.region
                 .header()
@@ -745,19 +607,15 @@ impl TargetConnection {
         )
     }
 
-    /// The target acknowledged recording (it is streaming).
-    pub fn is_streaming(&self) -> bool {
+    fn is_streaming(&self) -> bool {
         self.region.header().recording.load(Ordering::Acquire) != 0
     }
 
-    /// Records the target dropped because the ring was full.
-    pub fn dropped(&self) -> u64 {
+    fn dropped(&self) -> u64 {
         self.region.header().dropped.0.load(Ordering::Relaxed)
     }
 
-    /// Claim the target and ask it to stream. Fails if another live viewer
-    /// controls it.
-    pub fn start_recording(&mut self, uncap_frame_rate: bool) -> Result<(), String> {
+    fn start_recording(&mut self, uncap_frame_rate: bool) -> Result<(), String> {
         let header = self.region.header();
         let mut owner = header.viewer.load(Ordering::Acquire);
         loop {
@@ -787,8 +645,7 @@ impl TargetConnection {
         Ok(())
     }
 
-    /// Ask the target to stop streaming and release it.
-    pub fn stop_recording(&mut self) {
+    fn stop_recording(&mut self) {
         if !self.owns_control {
             return;
         }
@@ -800,9 +657,7 @@ impl TargetConnection {
         self.owns_control = false;
     }
 
-    /// Append every event published since the last call to `out`; returns
-    /// how many.
-    pub fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize {
+    fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize {
         let header = self.region.header();
         let write = header.write_pos.0.load(Ordering::Acquire);
         let mut read = header.read_pos.0.load(Ordering::Relaxed);
@@ -839,11 +694,10 @@ impl TargetConnection {
         header.read_pos.0.store(read, Ordering::Release);
         out.len() - before
     }
-}
 
-impl Drop for TargetConnection {
-    fn drop(&mut self) {
-        self.stop_recording();
+    /// The body of `Drop`.
+    fn finish(&mut self) {
+        TargetConnectionImpl::stop_recording(self);
     }
 }
 

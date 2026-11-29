@@ -2,6 +2,8 @@
 //! disabled one nothing (the location is a compile-time string; it is turned
 //! into a `String` only when the scope is recorded).
 
+extern crate profiling_api as profiling;
+
 #[test]
 fn a_located_scope_records_its_place_only_while_recording() {
     profiling::disable_profiling();

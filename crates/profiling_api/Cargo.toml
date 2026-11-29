@@ -1,0 +1,29 @@
+[package]
+name = "profiling_api"
+version = "0.1.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Far-Beyond-Pulsar/Pulsar-Profiling"
+publish = false
+description = "The public API of Pulsar-Profiling (the CPU profiler and its flamegraph store) as one shared Rust dylib: types, signatures and the function tables. The bodies and the state are in profiling_impl, a cdylib this library loads. Dependents name it `profiling`. Built with `-C prefer-dynamic` (.cargo/config.toml)."
+build = "build.rs"
+
+[lib]
+crate-type = ["dylib"]
+
+# No workspace inheritance: hosts build this crate as a path dependency from
+# inside their own workspace (Pulsar-Native's submodule).
+#
+# Only what a public type or signature pins; everything else is profiling_impl's.
+[dependencies]
+# `ProfileEvent` derives `Serialize`/`Deserialize`.
+serde = { version = "1.0.228", features = ["derive"] }
+# `Profiler` holds `SegQueue<ProfileEvent>` by value.
+crossbeam-queue = "0.3"
+# `database`'s public signatures take and return `rusqlite::Connection`, and this
+# library exports SQLite's C API (build.rs).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# `remote::TargetConnection` holds `MmapMut` by value.
+memmap2 = "0.9"
+# Pulsar-Native's boundary wiring (it has no repository of its own yet).
+pulsar_boundary = { path = "../../../pulsar-boundary" }

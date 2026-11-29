@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+extern crate profiling_api as profiling;
+
 use profiling::remote::{self, TargetConnection, TargetDescription};
 
 const TARGET_DIR_ENV: &str = "PROFILING_TEST_TARGET_DIR";

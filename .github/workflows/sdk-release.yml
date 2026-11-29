@@ -1,8 +1,8 @@
 name: Release shared library
 
-# This repository's shared library (`profiling_dylib`) is released from here, once; the editor and every plugin link it
+# This repository's shared library (`profiling_api`) is released from here, once; the editor and every plugin link it
 # dynamically (.agents/PLUGIN_SYSTEM.md in Pulsar-Native, "Shared libraries"). A push to `main` that raises the
-# version in `crates/profiling_dylib/Cargo.toml` (or a manual run) builds it for six platforms and attaches the library, its SDK
+# version in `crates/profiling_api/Cargo.toml` (or a manual run) builds it for six platforms and attaches the library, its SDK
 # (the crates inside it, already compiled: https://github.com/Far-Beyond-Pulsar/Cargo-SDK) and a manifest to the
 # release `shared-v<version>`. The build is written once, in Pulsar-Native:
 # .github/workflows/library-release.yml.
@@ -11,7 +11,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "crates/profiling_dylib/Cargo.toml"
+      - "crates/profiling_api/Cargo.toml"
   workflow_dispatch:
 
 permissions:
@@ -21,8 +21,8 @@ jobs:
   release:
     uses: Far-Beyond-Pulsar/Pulsar-Native/.github/workflows/library-release.yml@main
     with:
-      package: profiling_dylib
-      crate_dir: crates/profiling_dylib
+      package: profiling_api
+      crate_dir: crates/profiling_api
       mono_path: "crates/external/pulsar-profiling"
     permissions:
       contents: write

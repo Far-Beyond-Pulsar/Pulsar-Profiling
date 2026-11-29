@@ -41,6 +41,13 @@ fn main() {
             }
         }
     }
+    // Linux: rustc's version script keeps every non-Rust symbol local. A second script naming these as global
+    // takes precedence over its `local: *` (rust-lld, the default linker for x86_64 Linux). engine_fs and ui_flamegraph call SQLite.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        let script = Path::new(&env::var("OUT_DIR").unwrap()).join("native_exports.ver");
+        fs::write(&script, "{\n  global:\n    sqlite3_*;\n};\n").unwrap();
+        println!("cargo:rustc-link-arg=-Wl,--version-script={}", script.display());
+    }
     let windows_msvc = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     if !windows_msvc {

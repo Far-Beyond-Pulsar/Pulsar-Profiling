@@ -10,6 +10,7 @@ pulsar_boundary::load! {
         pub scope_fns: crate::scope::ScopeFnsApi,
         pub scope_unsafe: crate::scope::ScopeUnsafeApi,
         pub options: crate::options::OptionsApi,
+        pub records: crate::records::RecordsApi,
         pub utilities: crate::utilities::UtilitiesApi,
         pub database: crate::database::DatabaseApi,
         pub remote: crate::remote::RemoteApi,

@@ -10,8 +10,14 @@ use profiling_api::profiler::{
 
 use crate::events::ProfileEvent;
 
+/// Events waiting for a consumer before new ones are refused (about 300 MB).
+pub(crate) const MAX_PENDING_EVENTS: usize = 1 << 20;
+/// The same bound for the other records.
+pub(crate) const MAX_PENDING_RECORDS: usize = 1 << 18;
+
 /// The bodies of [`Profiler`]'s functions.
 pub(crate) trait ProfilerImpl {
+    fn count_dropped(&self, n: u64);
     fn new() -> Self;
     fn with_capacity(queue_capacity: usize, max_events: usize) -> Self;
     fn enable(&self);
@@ -38,6 +44,10 @@ pub(crate) const API: ProfilerApi = ProfilerApi {
 };
 
 impl ProfilerImpl for Profiler {
+    fn count_dropped(&self, n: u64) {
+        self.dropped_events.fetch_add(n, Ordering::Relaxed);
+    }
+
     fn new() -> Self {
         <Self as ProfilerImpl>::with_capacity(
             DEFAULT_EVENT_QUEUE_CAPACITY,
@@ -54,6 +64,7 @@ impl ProfilerImpl for Profiler {
             retained_count: AtomicUsize::new(0),
             max_events: max_events.max(1),
             dropped_events: AtomicU64::new(0),
+            records: SegQueue::new(),
             process_id: std::process::id(),
         }
     }
@@ -67,6 +78,13 @@ impl ProfilerImpl for Profiler {
     }
 
     fn submit_event(&self, event: ProfileEvent) {
+        // A consumer that stops keeping up must cost the process a bounded
+        // amount of memory; what is refused is counted, and the recorder
+        // shows it as lost data.
+        if self.pending.len() >= MAX_PENDING_EVENTS {
+            self.count_dropped(1);
+            return;
+        }
         self.pending.push(event);
     }
 
@@ -120,6 +138,7 @@ impl ProfilerImpl for Profiler {
             self.retained_count.fetch_sub(1, Ordering::Relaxed);
         }
         while self.pending.pop().is_some() {}
+        while self.records.pop().is_some() {}
         self.dropped_events.store(0, Ordering::Relaxed);
     }
 

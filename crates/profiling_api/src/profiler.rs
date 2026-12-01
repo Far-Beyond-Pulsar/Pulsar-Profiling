@@ -23,6 +23,8 @@ pub struct Profiler {
     #[doc(hidden)]
     pub dropped_events: AtomicU64,
     #[doc(hidden)]
+    pub records: SegQueue<crate::records::Record>,
+    #[doc(hidden)]
     pub process_id: u32,
 }
 

@@ -4,7 +4,7 @@ use profiling_api::utilities::UtilitiesApi;
 
 use crate::events::ProfileEvent;
 use crate::profiler::{Profiler, ProfilerImpl};
-use crate::scope::{current_thread_id, init_profiler, THREAD_NAME, TRACK_NAME};
+use crate::scope::{THREAD_NAME, TRACK_NAME};
 
 pub(crate) const API: UtilitiesApi = UtilitiesApi {
     set_thread_name_owned,
@@ -53,33 +53,5 @@ pub(crate) fn clear_events(profiler: &Profiler) {
 }
 
 pub(crate) fn record_frame_time(frame_time_ms: f32) {
-    let profiler = init_profiler();
-    if !profiler.is_enabled() {
-        return;
-    }
-
-    let event = ProfileEvent {
-        scope_id: 0,
-        parent_scope_id: None,
-        name: "__FRAME_MARKER__".to_string(),
-        thread_id: current_thread_id(),
-        thread_name: THREAD_NAME.with(|tn| tn.borrow().clone()),
-        process_id: profiler.get_process_id(),
-        parent_name: None,
-        start_ns: get_time_ns(),
-        duration_ns: (frame_time_ms * 1_000_000.0) as u64,
-        depth: 0,
-        location: None,
-        metadata: Some(format!("frame_time_ms:{}", frame_time_ms)),
-        track_name: None,
-    };
-
-    ProfilerImpl::submit_event(profiler, event);
-}
-
-fn get_time_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
+    profiling_api::records::record_frame("Frame", frame_time_ms);
 }

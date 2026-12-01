@@ -1,0 +1,18 @@
+[package]
+name = "profiling_store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Far-Beyond-Pulsar/Pulsar-Profiling"
+publish = false
+description = "Pulsar-Profiling's recording format: written while recording with bounded memory, indexed with precomputed levels of detail, and read a visible range at a time under a memory budget."
+
+# No workspace inheritance: hosts build this crate as a path dependency from
+# inside their own workspace (Pulsar-Native's submodule).
+[dependencies]
+profiling_api = { path = "../profiling_api" }
+parking_lot = "0.12"
+rusqlite = { version = "0.32", features = ["bundled", "vtab"] }
+
+[dev-dependencies]
+tempfile = "3"

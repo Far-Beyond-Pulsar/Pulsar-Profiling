@@ -12,12 +12,15 @@ use std::time::Duration;
 use memmap2::{Mmap, MmapMut};
 use profiling_api::remote::{
     Publisher, PublisherApi, Region, RemoteApi, TargetConnection, TargetConnectionApi,
-    TargetDescription, TargetInfo, TargetInfoApi, ThreadWork, ARG_FLAG, CONTROL_RECORD,
-    CONTROL_UNCAP, DIR_ENV, ENV_FLAG, HEADER_SIZE, MAX_RING_BYTES, STALE_AFTER_MS,
+    TargetDescription, TargetInfo, TargetInfoApi, ThreadWork, ARG_FLAG, CONTROL_MEMORY,
+    CONTROL_RECORD, CONTROL_UNCAP, DIR_ENV, ENV_FLAG, HEADER_SIZE, MAX_RING_BYTES, STALE_AFTER_MS,
 };
 
+use profiling_api::records::{GapRecord, Record};
+
 use crate::events::ProfileEvent;
-use crate::profiler::ProfilerImpl;
+use crate::profiler::{Profiler, ProfilerImpl};
+use crate::remote_records::{self, TAG_EVENT};
 use crate::scope::init_profiler;
 
 pub(crate) const API: RemoteApi = RemoteApi {
@@ -50,6 +53,8 @@ pub(crate) const TARGET_CONNECTION_API: TargetConnectionApi = TargetConnectionAp
     start_recording: <TargetConnection as TargetConnectionImpl>::start_recording,
     stop_recording: <TargetConnection as TargetConnectionImpl>::stop_recording,
     read_events: <TargetConnection as TargetConnectionImpl>::read_events,
+    read_batch: <TargetConnection as TargetConnectionImpl>::read_batch,
+    request_memory_capture: <TargetConnection as TargetConnectionImpl>::request_memory_capture,
     finish: <TargetConnection as TargetConnectionImpl>::finish,
 };
 
@@ -78,11 +83,14 @@ trait TargetConnectionImpl {
     fn start_recording(&mut self, uncap_frame_rate: bool) -> Result<(), String>;
     fn stop_recording(&mut self);
     fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize;
+    fn read_batch(&mut self, events: &mut Vec<ProfileEvent>, records: &mut Vec<Record>) -> usize;
+    fn request_memory_capture(&mut self, on: bool);
     fn finish(&mut self);
 }
 
 const MAGIC: u64 = u64::from_le_bytes(*b"PLSRPROF");
-const VERSION: u32 = 1;
+/// 2: ring records start with a tag byte (scope event or [`Record`]).
+const VERSION: u32 = 2;
 /// How often the publisher refreshes its heartbeat while idle.
 const IDLE_POLL: Duration = Duration::from_millis(100);
 /// How often it drains the event queue while recording.
@@ -441,7 +449,11 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
     let profiler = init_profiler();
     let mut recording = false;
     let mut batch = Vec::new();
+    let mut other = Vec::new();
     let mut record = Vec::new();
+    let mut body = Vec::new();
+    let mut dropped_seen = 0u64;
+    let mut last_drain_ns = crate::records::now_ns();
     while !stop.load(Ordering::Acquire) {
         header
             .heartbeat_unix_ms
@@ -449,6 +461,19 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
             .store(now_unix_ms(), Ordering::Relaxed);
         let control = header.control.load(Ordering::Acquire);
         let want = control & CONTROL_RECORD != 0;
+        if recording && !want {
+            // What closed before the viewer asked to stop still goes out.
+            stream(
+                profiler,
+                region,
+                &mut batch,
+                &mut other,
+                &mut record,
+                &mut body,
+                &mut dropped_seen,
+                &mut last_drain_ns,
+            );
+        }
         if want != recording {
             // Edge-triggered: a process that also profiles itself locally
             // (the editor) is only affected when a viewer starts or stops.
@@ -459,23 +484,77 @@ fn publish_loop(region: &Region, stop: &AtomicBool) {
                 ProfilerImpl::disable(profiler);
             }
             crate::options::set_uncap_frame_rate(want && control & CONTROL_UNCAP != 0);
+            profiling_api::records::set_memory_capture(want && control & CONTROL_MEMORY != 0);
+            dropped_seen = profiler.dropped_event_count();
+            last_drain_ns = crate::records::now_ns();
+            if want {
+                profiling_api::records::submit_declarations();
+            }
             recording = want;
             header.recording.store(u32::from(want), Ordering::Release);
         }
         if recording {
-            ProfilerImpl::drain_pending(profiler, &mut batch);
-            for event in batch.drain(..) {
-                encode_event(&event, &mut record);
-                region.push(&record);
-            }
+            stream(
+                profiler,
+                region,
+                &mut batch,
+                &mut other,
+                &mut record,
+                &mut body,
+                &mut dropped_seen,
+                &mut last_drain_ns,
+            );
         }
         std::thread::sleep(if recording { RECORDING_POLL } else { IDLE_POLL });
     }
     if recording {
         ProfilerImpl::disable(profiler);
         crate::options::set_uncap_frame_rate(false);
+        profiling_api::records::set_memory_capture(false);
     }
     header.recording.store(0, Ordering::Release);
+}
+
+/// Move what is waiting in the profiler into the ring.
+#[allow(clippy::too_many_arguments)] // the publisher loop's buffers, kept across passes
+fn stream(
+    profiler: &Profiler,
+    region: &Region,
+    batch: &mut Vec<ProfileEvent>,
+    other: &mut Vec<Record>,
+    record: &mut Vec<u8>,
+    body: &mut Vec<u8>,
+    dropped_seen: &mut u64,
+    last_drain_ns: &mut u64,
+) {
+    ProfilerImpl::drain_pending(profiler, batch);
+    for event in batch.drain(..) {
+        encode_event(&event, body);
+        record.clear();
+        record.push(TAG_EVENT);
+        record.extend_from_slice(body);
+        region.push(record);
+    }
+    profiling_api::records::drain_records(other);
+    // What the producer queue itself refused is lost data too.
+    let dropped = profiler.dropped_event_count();
+    let now = crate::records::now_ns();
+    if dropped > *dropped_seen {
+        other.push(Record::Gap(GapRecord {
+            start_ns: *last_drain_ns,
+            end_ns: now,
+            process_id: profiler.get_process_id(),
+            lost: dropped - *dropped_seen,
+            what: "producer queue full".into(),
+        }));
+        *dropped_seen = dropped;
+    }
+    *last_drain_ns = now;
+    for item in other.drain(..) {
+        record.clear();
+        remote_records::encode(&item, record);
+        region.push(record);
+    }
 }
 
 // ---- the viewing side --------------------------------------------------------------
@@ -594,6 +673,7 @@ impl TargetConnectionImpl for TargetConnection {
             token: next_viewer_token(),
             owns_control: false,
             scratch: Vec::new(),
+            memory_capture: false,
         })
     }
 
@@ -640,7 +720,10 @@ impl TargetConnectionImpl for TargetConnection {
         // Skip anything a previous session left in the ring.
         let write = header.write_pos.0.load(Ordering::Acquire);
         header.read_pos.0.store(write, Ordering::Release);
-        let control = CONTROL_RECORD | if uncap_frame_rate { CONTROL_UNCAP } else { 0 };
+        let mut control = CONTROL_RECORD | if uncap_frame_rate { CONTROL_UNCAP } else { 0 };
+        if self.memory_capture {
+            control |= CONTROL_MEMORY;
+        }
         header.control.store(control, Ordering::Release);
         Ok(())
     }
@@ -658,6 +741,15 @@ impl TargetConnectionImpl for TargetConnection {
     }
 
     fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize {
+        let mut records = Vec::new();
+        TargetConnectionImpl::read_batch(self, out, &mut records)
+    }
+
+    fn request_memory_capture(&mut self, on: bool) {
+        self.memory_capture = on;
+    }
+
+    fn read_batch(&mut self, out: &mut Vec<ProfileEvent>, records: &mut Vec<Record>) -> usize {
         let header = self.region.header();
         let write = header.write_pos.0.load(Ordering::Acquire);
         let mut read = header.read_pos.0.load(Ordering::Relaxed);
@@ -686,8 +778,18 @@ impl TargetConnectionImpl for TargetConnection {
             }
             self.scratch.resize(len as usize, 0);
             self.region.copy_out(read + 4, &mut self.scratch);
-            if let Some(event) = decode_event(&self.scratch) {
-                out.push(event);
+            match self.scratch.first() {
+                Some(&TAG_EVENT) => {
+                    if let Some(event) = decode_event(&self.scratch[1..]) {
+                        out.push(event);
+                    }
+                }
+                Some(_) => {
+                    if let Some(record) = remote_records::decode(&self.scratch) {
+                        records.push(record);
+                    }
+                }
+                None => {}
             }
             read += 4 + len;
         }
@@ -799,6 +901,7 @@ mod tests {
             token: 0,
             owns_control: false,
             scratch: Vec::new(),
+            memory_capture: false,
         };
         let mut consumer = consumer;
         let mut buf = Vec::new();
@@ -808,6 +911,7 @@ mod tests {
         for _ in 0..200 {
             for _ in 0..7 {
                 encode_event(&event(next), &mut buf);
+                buf.insert(0, TAG_EVENT);
                 assert!(producer.push(&buf));
                 next += 1;
             }
@@ -822,6 +926,7 @@ mod tests {
         let mut refused = 0;
         for i in 0..1000 {
             encode_event(&event(i), &mut buf);
+            buf.insert(0, TAG_EVENT);
             if !producer.push(&buf) {
                 refused += 1;
             }

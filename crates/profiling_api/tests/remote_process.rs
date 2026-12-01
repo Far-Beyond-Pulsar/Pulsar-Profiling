@@ -111,8 +111,9 @@ fn a_viewer_discovers_a_process_and_streams_its_scopes() {
     wait_for("the target to start streaming", || {
         connection.is_streaming()
     });
+    let mut records = Vec::new();
     wait_for("frames and nested scopes", || {
-        connection.read_events(&mut events);
+        connection.read_batch(&mut events, &mut records);
         events.iter().filter(|e| e.name == "update").count() >= 50
     });
     let listed = remote::list_targets_in(&dir)
@@ -138,8 +139,16 @@ fn a_viewer_discovers_a_process_and_streams_its_scopes() {
             && frame.duration_ns >= update.duration_ns
     );
     assert!(
-        events.iter().any(|e| e.name == "__FRAME_MARKER__"),
-        "frame markers stream too"
+        records
+            .iter()
+            .any(|r| matches!(r, profiling::Record::Frame(f) if f.stream == "Frame" && f.process_id == child_pid)),
+        "frame marks stream too"
+    );
+    assert!(
+        records.iter().any(
+            |r| matches!(r, profiling::Record::Memory(m) if m.process_private.is_some_and(|b| b > 0))
+        ) || !cfg!(windows),
+        "each frame samples the private memory"
     );
 
     // A second viewer cannot take a target that is being recorded.

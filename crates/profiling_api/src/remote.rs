@@ -91,6 +91,9 @@ pub const CONTROL_RECORD: u32 = 1;
 /// Viewer control bit: lift the target's frame-rate cap while recording
 /// (see [`crate::set_uncap_frame_rate`]).
 pub const CONTROL_UNCAP: u32 = 2;
+/// Viewer control bit: capture per-frame video memory while recording
+/// (see [`crate::memory_capture`]).
+pub const CONTROL_MEMORY: u32 = 4;
 
 /// A mapped target file, here for [`TargetConnection`]'s layout.
 #[doc(hidden)]
@@ -251,6 +254,8 @@ pub struct TargetConnection {
     pub owns_control: bool,
     #[doc(hidden)]
     pub scratch: Vec<u8>,
+    #[doc(hidden)]
+    pub memory_capture: bool,
 }
 
 impl TargetConnection {
@@ -280,6 +285,11 @@ pulsar_boundary::boundary! {
         /// Append every event published since the last call to `out`; returns
         /// how many.
         pub fn read_events(&mut self, out: &mut Vec<ProfileEvent>) -> usize;
+        /// [`Self::read_events`] that also appends the other records.
+        pub fn read_batch(&mut self, events: &mut Vec<ProfileEvent>, records: &mut Vec<crate::records::Record>) -> usize;
+        /// Ask the target to capture video memory per frame; call before
+        /// [`Self::start_recording`].
+        pub fn request_memory_capture(&mut self, on: bool);
         #[doc(hidden)]
         pub fn finish(&mut self);
     }

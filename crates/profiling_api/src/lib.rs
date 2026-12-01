@@ -26,6 +26,7 @@ pub mod events;
 pub mod macros;
 pub mod options;
 pub mod profiler;
+pub mod records;
 pub mod remote;
 pub mod scope;
 pub mod utilities;
@@ -38,6 +39,11 @@ pub use crate as profiling;
 pub use events::ProfileEvent;
 pub use options::{set_uncap_frame_rate, uncap_frame_rate};
 pub use profiler::Profiler;
+pub use records::{
+    current_scope_id, declare, drain_records, memory_capture, now_ns, process_private_bytes,
+    record_frame, record_link, set_memory_capture, submit_declarations, submit_record, Declaration,
+    Record, ScopeCategory,
+};
 pub use scope::{
     allocate_scope_id, current_scope_context, init_profiler, interned_scope, record_elapsed,
     ProfileScope, ScopeContext,

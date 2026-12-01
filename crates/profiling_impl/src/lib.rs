@@ -10,7 +10,9 @@ pub(crate) use profiling_api::events;
 mod database;
 mod options;
 mod profiler;
+mod records;
 mod remote;
+mod remote_records;
 mod scope;
 mod utilities;
 
@@ -35,6 +37,7 @@ static API: profiling_api::boundary::Api = profiling_api::boundary::Api {
     scope_fns: scope::FNS_API,
     scope_unsafe: scope::UNSAFE_API,
     options: options::API,
+    records: records::API,
     utilities: utilities::API,
     database: database::API,
     remote: remote::API,

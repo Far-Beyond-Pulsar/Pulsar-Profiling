@@ -1,4 +1,4 @@
-//! Ultra-fast instrumentation-based profiling inspired by Unreal Insights
+//! Ultra-fast instrumentation-based profiling inspired by engine trace viewers
 //!
 //! Unlike sampling profilers that interrupt threads, this uses explicit instrumentation
 //! macros that are compiled in and record exact timing with minimal overhead.

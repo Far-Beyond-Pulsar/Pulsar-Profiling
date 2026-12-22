@@ -21,6 +21,7 @@
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod boundary;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod database;
 pub mod events;
 pub mod macros;

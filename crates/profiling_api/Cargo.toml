@@ -20,10 +20,12 @@ crate-type = ["dylib"]
 serde = { version = "1.0.228", features = ["derive"] }
 # `Profiler` holds `SegQueue<ProfileEvent>` by value.
 crossbeam-queue = "0.3"
-# `database`'s public signatures take and return `rusqlite::Connection`, and this
-# library exports SQLite's C API (build.rs).
-rusqlite = { version = "0.32", features = ["bundled"] }
 # `remote::TargetConnection` holds `MmapMut` by value.
 memmap2 = "0.9"
 # Pulsar-Native's boundary wiring (it has no repository of its own yet).
 pulsar_boundary = { path = "../../../pulsar-boundary" }
+
+# `database`'s public signatures take and return `rusqlite::Connection`, and this
+# library exports SQLite's C API (build.rs). A browser has no SQLite: no `database` there.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }

@@ -12,6 +12,7 @@ pulsar_boundary::load! {
         pub options: crate::options::OptionsApi,
         pub records: crate::records::RecordsApi,
         pub utilities: crate::utilities::UtilitiesApi,
+        #[cfg(not(target_arch = "wasm32"))]
         pub database: crate::database::DatabaseApi,
         pub remote: crate::remote::RemoteApi,
         pub publisher: crate::remote::PublisherApi,

@@ -22,8 +22,8 @@ serde = { version = "1.0.228", features = ["derive"] }
 crossbeam-queue = "0.3"
 # `remote::TargetConnection` holds `MmapMut` by value.
 memmap2 = "0.9"
-# Pulsar-Native's boundary wiring (it has no repository of its own yet).
-pulsar_boundary = { path = "../../../pulsar-boundary" }
+# The boundary wiring between this library and profiling_impl.
+pulsar_boundary = { path = "../pulsar_boundary" }
 
 # `database`'s public signatures take and return `rusqlite::Connection`, and this
 # library exports SQLite's C API (build.rs). A browser has no SQLite: no `database` there.

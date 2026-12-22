@@ -15,7 +15,7 @@ description = "The implementation of profiling_api: bodies and state, a cdylib t
 [dependencies]
 # The types and signatures, linked as the one shared library.
 profiling_api = { path = "../profiling_api" }
-pulsar_boundary = { path = "../../../pulsar-boundary" }
+pulsar_boundary = { path = "../pulsar_boundary" }
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 crossbeam-queue = "0.3"

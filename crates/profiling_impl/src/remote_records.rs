@@ -3,8 +3,8 @@
 //! encoding; the ring's records are told apart by their first byte.
 
 use profiling_api::records::{
-    AllocKind, AllocRecord, CounterRecord, Declaration, FrameGpuWork, FrameMark, GapRecord, HeadsetFrame,
-    LinkRecord, MemorySample, ProcessRecord, Record, ScopeCategory,
+    AllocKind, AllocRecord, CounterRecord, Declaration, FrameGpuWork, FrameMark, GapRecord,
+    HeadsetFrame, LinkRecord, MemorySample, ProcessRecord, Record, ScopeCategory,
 };
 
 /// The first byte of a ring record that is a scope event.

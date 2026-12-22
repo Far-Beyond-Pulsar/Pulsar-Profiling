@@ -1,5 +1,8 @@
 [workspace]
 members = [
+    # The wiring between a shared library and its implementation library. It lives in the lowest
+    # shared library repository, so every library above reaches it by git.
+    "crates/pulsar_boundary",
     "crates/profiling_api",
     "crates/profiling_impl",
     "crates/profiling_store",

@@ -795,6 +795,12 @@ fn gpu_work_bounds_the_frame_it_was_submitted_in() {
     }
     assert_eq!(stream.gpu_frame_at(35_000_000), Some(1));
     assert_eq!(stream.gpu_frame_at(25_000_000), None);
-    assert_eq!(stream.frames_covering(41_000_000).collect::<Vec<_>>(), [3, 1]);
-    assert_eq!(stream.frames_covering(31_000_000).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(
+        stream.frames_covering(41_000_000).collect::<Vec<_>>(),
+        [3, 1]
+    );
+    assert_eq!(
+        stream.frames_covering(31_000_000).collect::<Vec<_>>(),
+        [2, 1]
+    );
 }

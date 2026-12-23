@@ -1,0 +1,31 @@
+# `profiling_impl`, linked into a program that loads no libraries (a browser):
+# the same sources as an rlib. Cargo never links a dependency on a cdylib-only
+# package, and `profiling_impl` stays one so that no other build changes.
+#
+# Keep the dependencies in step with ../profiling_impl, less the SQLite ones:
+# a browser has no database. Only a wasm32 build depends on this.
+
+[package]
+name = "profiling_impl_web"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Far-Beyond-Pulsar/Pulsar-Profiling"
+rust-version = "1.81"
+authors = ["Tristan J. Poland"]
+publish = false
+description = "profiling_impl as an rlib, for a program that links it in: the web."
+
+[lib]
+name = "profiling_impl"
+path = "../profiling_impl/src/lib.rs"
+crate-type = ["rlib"]
+test = false
+doctest = false
+
+[dependencies]
+profiling_api = { path = "../profiling_api" }
+pulsar_boundary = { path = "../pulsar_boundary" }
+crossbeam-queue = "0.3"
+once_cell = "1.20"
+memmap2 = "0.9"

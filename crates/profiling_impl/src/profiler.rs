@@ -65,11 +65,17 @@ impl ProfilerImpl for Profiler {
             max_events: max_events.max(1),
             dropped_events: AtomicU64::new(0),
             records: SegQueue::new(),
+            // A browser has no process ids, and asking for one panics.
+            #[cfg(not(target_arch = "wasm32"))]
             process_id: std::process::id(),
+            #[cfg(target_arch = "wasm32")]
+            process_id: 0,
         }
     }
 
     fn enable(&self) {
+        // Recording reads clocks `std` does not have in a browser: it stays off there.
+        #[cfg(not(target_arch = "wasm32"))]
         self.enabled.store(true, Ordering::Release);
     }
 

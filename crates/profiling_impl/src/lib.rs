@@ -7,6 +7,8 @@
 
 pub(crate) use profiling_api::events;
 
+// A browser has no SQLite, and the API has no `database` module there.
+#[cfg(not(target_arch = "wasm32"))]
 mod database;
 mod options;
 mod profiler;
@@ -39,12 +41,20 @@ static API: profiling_api::boundary::Api = profiling_api::boundary::Api {
     options: options::API,
     records: records::API,
     utilities: utilities::API,
+    #[cfg(not(target_arch = "wasm32"))]
     database: database::API,
     remote: remote::API,
     publisher: remote::PUBLISHER_API,
     target_info: remote::TARGET_INFO_API,
     target_connection: remote::TARGET_CONNECTION_API,
 };
+
+/// For a browser, which loads no libraries: the program links this crate in (as
+/// `profiling_impl_web`) and calls this before anything else profiles.
+#[cfg(target_arch = "wasm32")]
+pub fn install_static() {
+    profiling_api::boundary::install(&API);
+}
 
 #[inline]
 fn get_global_profiler() -> &'static Profiler {

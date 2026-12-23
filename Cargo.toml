@@ -7,4 +7,7 @@ members = [
     "crates/profiling_impl",
     "crates/profiling_store",
 ]
+# The same sources as profiling_impl under another crate type: built only as a
+# dependency of a web game.
+exclude = ["crates/profiling_impl_web"]
 resolver = "2"

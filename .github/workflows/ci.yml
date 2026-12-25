@@ -11,9 +11,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
-  # Warnings fail the build: hosts (Helio, Pulsar-Native) build this crate as a
-  # dependency and do not lint it.
-  RUSTFLAGS: "-D warnings"
 
 jobs:
   test:
@@ -29,7 +26,11 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
+          # Not the action's default `-D warnings`: RUSTFLAGS replaces .cargo/config.toml's `prefer-dynamic`.
+          rustflags: ""
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The tests load profiling_impl at run time, which a test build alone does not build.
+      - run: cargo build --workspace --all-targets
       - run: cargo test --workspace

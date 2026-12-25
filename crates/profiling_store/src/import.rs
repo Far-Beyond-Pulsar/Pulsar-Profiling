@@ -122,7 +122,7 @@ pub fn convert(
     let mut seen = 0u64;
     while let Some(row) = rows.next().map_err(sql)? {
         seen += 1;
-        if seen % 8192 == 0 {
+        if seen.is_multiple_of(8192) {
             progress.done.store(seen, Ordering::Relaxed);
             if progress.cancelled() {
                 return Ok(None);

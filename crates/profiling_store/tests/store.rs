@@ -20,6 +20,7 @@ fn config() -> Config {
 }
 
 /// Everything a `ProfileEvent` holds, as one comparable line.
+#[allow(clippy::too_many_arguments)]
 fn line(
     scope: u64,
     parent: u64,

@@ -142,6 +142,7 @@ impl Recording {
     /// Fill `out` with what `track` shows in `[t0, t1]` at `ns_per_px`;
     /// `missing` collects what [`Fetch::CacheOnly`] could not give.
     /// Returns the level used.
+    #[allow(clippy::too_many_arguments)]
     pub fn visible(
         &self,
         track: u32,

@@ -1,6 +1,8 @@
 //! Every receiver and lifetime form the macros take, filled by installing a
 //! table directly, as a static build does.
 
+// The test installs its table directly, so the generated loader hooks go unused.
+#[allow(dead_code)]
 mod api {
     pub mod boundary {
         crate::load! {

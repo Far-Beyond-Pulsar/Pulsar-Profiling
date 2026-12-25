@@ -209,9 +209,8 @@ macro_rules! load {
                 if API.load(::std::sync::atomic::Ordering::Acquire).is_null() {
                     // SAFETY: this application's own library, whose entry
                     // `export!` generates for this `Api`.
-                    let (table, library) = unsafe {
-                        $crate::load_library::<Api>($library, ::std::stringify!($entry))
-                    };
+                    let (name, entry) = ($library, ::std::stringify!($entry));
+                    let (table, library) = unsafe { $crate::load_library::<Api>(name, entry) };
                     install(table);
                     // After `install`: a report that calls back into this API
                     // finds the table instead of waiting for this load.

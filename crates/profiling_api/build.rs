@@ -43,11 +43,11 @@ fn main() {
     }
     // Linux and Android: rustc's version script keeps every non-Rust symbol local. A second script naming these as
     // global takes precedence over its `local: *` (lld, the default linker for x86_64 Linux and in the Android NDK).
-    // engine_fs and ui_flamegraph call SQLite.
-    if matches!(
-        env::var("CARGO_CFG_TARGET_OS").as_deref(),
-        Ok("linux" | "android")
-    ) {
+    // engine_fs and ui_flamegraph call SQLite. GNU ld (the default elsewhere, such as aarch64 Linux) rejects a
+    // second anonymous version script ("anonymous version tag cannot be combined"), so it gets none.
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if target_os == "android" || (target_os == "linux" && target_arch == "x86_64") {
         let script = Path::new(&env::var("OUT_DIR").unwrap()).join("native_exports.ver");
         fs::write(&script, "{\n  global:\n    sqlite3_*;\n};\n").unwrap();
         println!(

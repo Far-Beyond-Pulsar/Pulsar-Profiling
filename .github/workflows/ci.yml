@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
+          # Not the action's default `-D warnings`: RUSTFLAGS replaces .cargo/config.toml's `prefer-dynamic`.
+          rustflags: ""
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings

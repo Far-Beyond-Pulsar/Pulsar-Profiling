@@ -6,20 +6,22 @@
 //! Frame marks appear as the `__FRAME_MARKER__` rows they used to be
 //! (`start_ns` is when the frame ended; `thread_name` is the stream).
 
+use std::borrow::Cow;
+use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::os::raw::c_int;
 use std::sync::Arc;
 
 use rusqlite::vtab::{
-    eponymous_only_module, sqlite3_vtab, sqlite3_vtab_cursor, Context, IndexConstraintOp,
-    IndexInfo, VTab, VTabConnection, VTabCursor, Values,
+    sqlite3_vtab, sqlite3_vtab_cursor, Context, Filters, IndexConstraintOp, IndexInfo, Module,
+    VTab, VTabConnection, VTabCursor,
 };
 use rusqlite::{Connection, Error, Result};
 
 use crate::model::{RawChunk, Row, StrId};
 use crate::reader::Recording;
 
-const SCHEMA: &str = "CREATE TABLE x(id INTEGER, scope_id INTEGER, parent_scope_id INTEGER, \
+const SCHEMA: &CStr = c"CREATE TABLE x(id INTEGER, scope_id INTEGER, parent_scope_id INTEGER, \
     name TEXT, thread_id INTEGER, thread_name TEXT, process_id INTEGER, parent_name TEXT, \
     start_ns INTEGER, duration_ns INTEGER, depth INTEGER, location TEXT, metadata TEXT, \
     track_name TEXT, self_ns INTEGER)";
@@ -54,11 +56,8 @@ pub fn open(recording: Arc<Recording>) -> Result<Connection> {
             (key, value),
         )?;
     }
-    conn.create_module(
-        "profile_events",
-        eponymous_only_module::<Table>(),
-        Some(recording),
-    )?;
+    const MODULE: Module<Table> = Module::eponymous_only_module();
+    conn.create_module(c"profile_events", &MODULE, Some(recording))?;
     conn.execute_batch("PRAGMA query_only = ON;")?;
     Ok(conn)
 }
@@ -79,13 +78,16 @@ unsafe impl<'vtab> VTab<'vtab> for Table {
     fn connect(
         _db: &mut VTabConnection,
         aux: Option<&Self::Aux>,
+        _module: &[u8],
+        _database: &[u8],
+        _table: &[u8],
         _args: &[&[u8]],
-    ) -> Result<(String, Self)> {
+    ) -> Result<(Cow<'static, CStr>, Self)> {
         let recording = aux
             .cloned()
             .ok_or_else(|| Error::ModuleError("no recording".into()))?;
         Ok((
-            SCHEMA.to_owned(),
+            Cow::Borrowed(SCHEMA),
             Self {
                 base: sqlite3_vtab::default(),
                 recording,
@@ -93,7 +95,7 @@ unsafe impl<'vtab> VTab<'vtab> for Table {
         ))
     }
 
-    fn best_index(&self, info: &mut IndexInfo) -> Result<()> {
+    fn best_index(&self, info: &mut IndexInfo) -> Result<bool> {
         let mut found: [Option<usize>; 4] = [None; 4];
         for (i, c) in info.constraints().enumerate() {
             if !c.is_usable() {
@@ -131,7 +133,7 @@ unsafe impl<'vtab> VTab<'vtab> for Table {
         info.set_idx_num(plan);
         info.set_estimated_cost(cost.max(1.0));
         info.set_estimated_rows(cost.max(1.0) as i64);
-        Ok(())
+        Ok(true)
     }
 
     fn open(&'vtab mut self) -> Result<Cursor<'vtab>> {
@@ -249,7 +251,7 @@ impl Cursor<'_> {
 // SAFETY: `base` is the first field of the `repr(C)` struct, as SQLite
 // requires.
 unsafe impl VTabCursor for Cursor<'_> {
-    fn filter(&mut self, plan: c_int, _text: Option<&str>, args: &Values<'_>) -> Result<()> {
+    fn filter(&mut self, plan: c_int, _text: Option<&str>, args: &Filters<'_>) -> Result<()> {
         let recording = self.recording.clone();
         let mut values = args.iter();
         let mut number = || -> i64 {

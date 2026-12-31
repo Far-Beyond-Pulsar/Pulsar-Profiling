@@ -28,4 +28,4 @@ pulsar_boundary = { path = "../pulsar_boundary" }
 # `database`'s public signatures take and return `rusqlite::Connection`, and this
 # library exports SQLite's C API (build.rs). A browser has no SQLite: no `database` there.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }

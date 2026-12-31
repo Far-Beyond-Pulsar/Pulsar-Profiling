@@ -35,7 +35,7 @@ memmap2 = "0.9"
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 serde = { version = "1.0.228", features = ["derive"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]

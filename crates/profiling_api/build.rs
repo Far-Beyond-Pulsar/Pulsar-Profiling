@@ -42,18 +42,20 @@ fn main() {
         }
     }
     // Linux and Android: rustc's version script keeps every non-Rust symbol local. A second script naming these as
-    // global takes precedence over its `local: *` (lld, the default linker for x86_64 Linux and in the Android NDK).
-    // engine_fs and ui_flamegraph call SQLite. GNU ld (the default elsewhere, such as aarch64 Linux) rejects a
-    // second anonymous version script ("anonymous version tag cannot be combined"), so it gets none.
+    // global takes precedence over its `local: *`. engine_fs and ui_flamegraph call SQLite. Only lld accepts a
+    // second script: it is the default on x86_64 Linux and in the Android NDK, and other Linux targets (GNU ld:
+    // "anonymous version tag cannot be combined") link this library with it, so they need lld installed.
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-    if target_os == "android" || (target_os == "linux" && target_arch == "x86_64") {
+    if target_os == "android" || target_os == "linux" {
         let script = Path::new(&env::var("OUT_DIR").unwrap()).join("native_exports.ver");
         fs::write(&script, "{\n  global:\n    sqlite3_*;\n};\n").unwrap();
         println!(
             "cargo:rustc-link-arg=-Wl,--version-script={}",
             script.display()
         );
+        if target_os == "linux" && env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64") {
+            println!("cargo:rustc-link-arg=-fuse-ld=lld");
+        }
     }
     let windows_msvc = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");

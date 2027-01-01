@@ -805,3 +805,66 @@ fn gpu_work_bounds_the_frame_it_was_submitted_in() {
         [2, 1]
     );
 }
+
+#[test]
+fn refresh_adds_what_was_written_since_and_reads_the_index_once_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.pprec");
+    let mut writer = Writer::create(&path).unwrap();
+    let scope = |id: u64, thread: u64, name: &str| ProfileEvent {
+        scope_id: id,
+        parent_scope_id: None,
+        name: name.to_owned(),
+        thread_id: thread,
+        thread_name: None,
+        process_id: 1,
+        parent_name: None,
+        start_ns: id * 1_000,
+        duration_ns: 500,
+        depth: 0,
+        location: None,
+        track_name: None,
+        metadata: Some(format!("m{id}")),
+    };
+    let names = |recording: &Recording| {
+        let mut out = Vec::new();
+        for (track, index) in recording.index.iter().enumerate() {
+            for &chunk in &index.raw.chunks {
+                let raw = recording.raw(chunk).unwrap();
+                for row in &raw.rows {
+                    let name = recording.string(row.name);
+                    out.push(format!("{track}:{name}:{}", raw.metadata_of(row).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+
+    writer.event(&scope(1, 1, "first"));
+    writer.flush_all();
+    let opened = Recording::open(&path).unwrap();
+    assert!(opened.recovered);
+    assert_eq!(names(&opened), ["0:first:m1"]);
+    assert!(opened.refresh().unwrap().is_none());
+
+    // A new name and a new thread, so new definitions come with the blocks.
+    writer.event(&scope(2, 2, "second"));
+    writer.flush_all();
+    let refreshed = opened.refresh().unwrap().expect("the file grew");
+    assert!(refreshed.recovered);
+    assert_eq!(names(&refreshed), ["0:first:m1", "1:second:m2"]);
+    assert_eq!(refreshed.totals.events, 2);
+    assert_eq!(refreshed.totals.t_max, 2_500);
+    assert_eq!(names(&opened), ["0:first:m1"]);
+
+    writer.event(&scope(3, 1, "third"));
+    writer.finish().unwrap();
+    let finished = refreshed.refresh().unwrap().expect("the file was finished");
+    assert!(!finished.recovered);
+    assert_eq!(
+        names(&finished),
+        ["0:first:m1", "0:third:m3", "1:second:m2"]
+    );
+    assert!(finished.refresh().unwrap().is_none());
+}

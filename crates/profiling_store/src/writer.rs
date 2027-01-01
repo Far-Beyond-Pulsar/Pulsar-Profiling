@@ -892,6 +892,18 @@ impl Writer {
         self.misc_chunks.push(chunk);
     }
 
+    /// Write every partial chunk now and push the file to the OS, so a reader
+    /// of the unfinished file sees all that was added. Each call can make small
+    /// chunks: use it when the producer falls quiet, not on a timer.
+    pub fn flush_all(&mut self) {
+        self.flush_older_than(Duration::ZERO);
+        if self.error.is_none() {
+            if let Err(e) = self.out.flush() {
+                self.error = Some(e);
+            }
+        }
+    }
+
     /// Write partial chunks that have waited [`STALE_AFTER`] and push the file
     /// to the OS. Call about once a second while recording.
     pub fn flush_stale(&mut self) {

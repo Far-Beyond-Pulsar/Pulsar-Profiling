@@ -269,7 +269,11 @@ pub struct Recording {
     /// The file had no index (the recording was not finished) and it was
     /// rebuilt from the blocks: what was not flushed is missing.
     pub recovered: bool,
-    cache: Mutex<Cache>,
+    /// Where walking an unfinished file stopped, for [`Recording::refresh`].
+    tail: Option<Tail>,
+    /// Shared by a recording and its refreshed successors: a block never
+    /// moves in the file.
+    cache: Arc<Mutex<Cache>>,
     budget: usize,
     reads: AtomicU64,
     read_bytes: AtomicU64,
@@ -277,7 +281,7 @@ pub struct Recording {
 }
 
 /// What [`Recording::open`] collects before it is a recording.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct RawIndex {
     events: u64,
     t_min: u64,
@@ -416,110 +420,141 @@ fn read_exact_at(
     }
 }
 
-/// Walk the blocks of a file without an index and rebuild it. Stops at the
-/// first block that is incomplete or corrupt.
-fn recover(file: &mut File, len: u64) -> io::Result<RawIndex> {
-    let mut index = RawIndex {
-        t_min: u64::MAX,
-        ..Default::default()
-    };
-    let mut pos = FILE_HEADER_LEN;
-    let mut header_bytes = [0u8; BLOCK_HEADER_LEN];
-    let mut payload = Vec::new();
-    // Aggregates follow their raw chunk; a raw chunk without one (cut off)
-    // is dropped.
-    let mut pending_raw: Option<(usize, ChunkRef)> = None;
-    let mut alloc_count = 0u32;
-    file.seek(SeekFrom::Start(pos))?;
-    let mut reader = io::BufReader::with_capacity(1 << 20, file);
-    while pos + BLOCK_HEADER_LEN as u64 <= len {
-        reader.read_exact(&mut header_bytes)?;
-        let Ok(header) = BlockHeader::decode(&header_bytes) else {
-            break;
-        };
-        let offset = pos + BLOCK_HEADER_LEN as u64;
-        if offset + u64::from(header.len) > len {
-            break;
+/// The index rebuilt from a file without one, as far as its blocks are whole.
+#[derive(Clone)]
+struct Tail {
+    index: RawIndex,
+    /// Where the first block not read yet starts.
+    pos: u64,
+    /// The length of the file when it was last read.
+    len: u64,
+    /// A raw chunk whose aggregate has not been read: one cut off before it is
+    /// dropped.
+    pending_raw: Option<(usize, ChunkRef)>,
+    /// Allocation blocks read, for the checkpoints that follow them.
+    alloc_count: u32,
+}
+
+impl Tail {
+    fn new() -> Self {
+        Self {
+            index: RawIndex {
+                t_min: u64::MAX,
+                ..Default::default()
+            },
+            pos: FILE_HEADER_LEN,
+            len: 0,
+            pending_raw: None,
+            alloc_count: 0,
         }
-        payload.resize(header.len as usize, 0);
-        reader.read_exact(&mut payload)?;
-        pos = offset + u64::from(header.len);
-        let chunk = ChunkRef {
-            offset,
-            len: header.len,
-            count: header.count,
-            t_min: header.t_min,
-            t_max: header.t_max,
-        };
-        let track = header.track as usize;
-        if matches!(header.kind, Kind::Raw | Kind::Frames | Kind::Memory) {
-            index.t_min = index.t_min.min(header.t_min);
-            index.t_max = index.t_max.max(header.t_max);
-        }
-        match header.kind {
-            Kind::Strings => {
-                let mut d = Dec::new(&payload);
-                let (Ok(first), Ok(count)) = (d.var(), d.var()) else {
-                    break;
-                };
-                if first as usize != index.strings.len() {
-                    break;
-                }
-                for _ in 0..count {
-                    match d.str() {
-                        Ok(s) => index.strings.push(s.into()),
-                        Err(_) => break,
+    }
+
+    /// Read the blocks from where the last call stopped, up to the first one
+    /// that is incomplete or corrupt.
+    fn read_on(&mut self, file: &mut File, len: u64) -> io::Result<()> {
+        let mut header_bytes = [0u8; BLOCK_HEADER_LEN];
+        let mut payload = Vec::new();
+        file.seek(SeekFrom::Start(self.pos))?;
+        let mut reader = io::BufReader::with_capacity(1 << 20, file);
+        self.len = len;
+        let index = &mut self.index;
+        while self.pos + BLOCK_HEADER_LEN as u64 <= len {
+            reader.read_exact(&mut header_bytes)?;
+            let Ok(header) = BlockHeader::decode(&header_bytes) else {
+                break;
+            };
+            let offset = self.pos + BLOCK_HEADER_LEN as u64;
+            if offset + u64::from(header.len) > len {
+                break;
+            }
+            payload.resize(header.len as usize, 0);
+            reader.read_exact(&mut payload)?;
+            let next = offset + u64::from(header.len);
+            let chunk = ChunkRef {
+                offset,
+                len: header.len,
+                count: header.count,
+                t_min: header.t_min,
+                t_max: header.t_max,
+            };
+            let track = header.track as usize;
+            if matches!(header.kind, Kind::Raw | Kind::Frames | Kind::Memory) {
+                index.t_min = index.t_min.min(header.t_min);
+                index.t_max = index.t_max.max(header.t_max);
+            }
+            match header.kind {
+                Kind::Strings => {
+                    let mut d = Dec::new(&payload);
+                    let (Ok(first), Ok(count)) = (d.var(), d.var()) else {
+                        break;
+                    };
+                    if first as usize != index.strings.len() {
+                        break;
+                    }
+                    for _ in 0..count {
+                        match d.str() {
+                            Ok(s) => index.strings.push(s.into()),
+                            Err(_) => break,
+                        }
                     }
                 }
-            }
-            Kind::Lanes => {
-                let mut d = Dec::new(&payload);
-                if decode_lanes(&mut d, &mut index.lanes, &mut index.tracks).is_err() {
-                    break;
+                Kind::Lanes => {
+                    let mut d = Dec::new(&payload);
+                    if decode_lanes(&mut d, &mut index.lanes, &mut index.tracks).is_err() {
+                        break;
+                    }
                 }
-            }
-            Kind::Raw => {
-                if track >= index.tracks.len() {
-                    break;
+                Kind::Raw => {
+                    if track >= index.tracks.len() {
+                        break;
+                    }
+                    index.ensure_track(track);
+                    self.pending_raw = Some((track, chunk));
                 }
-                index.ensure_track(track);
-                pending_raw = Some((track, chunk));
-            }
-            Kind::Aggregate => {
-                if let Some((t, raw)) = pending_raw.take().filter(|(t, _)| *t == track) {
-                    index.ensure_track(t);
-                    index.events += u64::from(raw.count);
-                    index.raw[t].push(raw);
-                    index.aggregates[t].push(chunk);
+                Kind::Aggregate => {
+                    if let Some((t, raw)) = self.pending_raw.take().filter(|(t, _)| *t == track) {
+                        index.ensure_track(t);
+                        index.events += u64::from(raw.count);
+                        index.raw[t].push(raw);
+                        index.aggregates[t].push(chunk);
+                    }
                 }
-            }
-            Kind::Frames => {
-                let name = header.track;
-                match index.streams.iter_mut().find(|s| s.0 == name) {
-                    Some(s) => s.2.push(chunk),
-                    None => index.streams.push((name, false, vec![chunk])),
+                Kind::Frames => {
+                    let name = header.track;
+                    match index.streams.iter_mut().find(|s| s.0 == name) {
+                        Some(s) => s.2.push(chunk),
+                        None => index.streams.push((name, false, vec![chunk])),
+                    }
                 }
+                Kind::Memory => index.memory.push(chunk),
+                Kind::Allocs => {
+                    index.allocs.push(chunk);
+                    self.alloc_count += 1;
+                }
+                Kind::Checkpoint => index.checkpoints.push((chunk, self.alloc_count)),
+                Kind::Links => index.links.push(chunk),
+                Kind::Misc => index.misc.push(chunk),
+                // Levels of detail of an unfinished recording may be partial;
+                // the raw data is complete and is used instead.
+                Kind::Lod | Kind::Index => {}
             }
-            Kind::Memory => index.memory.push(chunk),
-            Kind::Allocs => {
-                index.allocs.push(chunk);
-                alloc_count += 1;
-            }
-            Kind::Checkpoint => index.checkpoints.push((chunk, alloc_count)),
-            Kind::Links => index.links.push(chunk),
-            Kind::Misc => index.misc.push(chunk),
-            // Levels of detail of an unfinished recording may be partial;
-            // the raw data is complete and is used instead.
-            Kind::Lod | Kind::Index => {}
+            // Only a block that was taken in is passed over.
+            self.pos = next;
         }
+        for _ in index.raw.len()..index.tracks.len() {
+            index.ensure_track(index.raw.len());
+        }
+        Ok(())
     }
-    for _ in index.raw.len()..index.tracks.len() {
-        index.ensure_track(index.raw.len());
+
+    /// What has been read, as the index of a recording.
+    fn index(&self) -> RawIndex {
+        let mut index = self.index.clone();
+        if index.t_min == u64::MAX {
+            index.t_min = 0;
+        }
+        index
     }
-    if index.t_min == u64::MAX {
-        index.t_min = 0;
-    }
-    Ok(index)
 }
 
 impl Recording {
@@ -548,12 +583,46 @@ impl Recording {
                 ),
             ));
         }
-        let indexed = Self::read_index(&mut file, len)?;
-        let (index, recovered) = match indexed {
-            Some(index) => (index, false),
-            None => (recover(&mut file, len)?, true),
+        let (index, tail) = match Self::read_index(&mut file, len)? {
+            Some(index) => (index, None),
+            None => {
+                let mut tail = Tail::new();
+                tail.read_on(&mut file, len)?;
+                (tail.index(), Some(tail))
+            }
         };
-        Self::build(path, file, index, recovered, cache_bytes)
+        Self::build(path, file, index, tail, cache_bytes, Arc::default())
+    }
+
+    /// The recording with the blocks written since this one was read, sharing
+    /// its cache; `None` when there are none, or when this one is of a
+    /// finished file. One that is finished now is read from its index.
+    pub fn refresh(&self) -> io::Result<Option<Self>> {
+        let Some(tail) = &self.tail else {
+            return Ok(None);
+        };
+        let mut file = File::open(&self.path)?;
+        let len = file.metadata()?.len();
+        if len <= tail.len {
+            return Ok(None);
+        }
+        let (index, tail) = match Self::read_index(&mut file, len)? {
+            Some(index) => (index, None),
+            None => {
+                let mut tail = tail.clone();
+                tail.read_on(&mut file, len)?;
+                (tail.index(), Some(tail))
+            }
+        };
+        Self::build(
+            &self.path,
+            file,
+            index,
+            tail,
+            self.budget,
+            Arc::clone(&self.cache),
+        )
+        .map(Some)
     }
 
     fn read_index(file: &mut File, len: u64) -> io::Result<Option<RawIndex>> {
@@ -589,9 +658,11 @@ impl Recording {
         path: &Path,
         file: File,
         raw: RawIndex,
-        recovered: bool,
+        tail: Option<Tail>,
         cache_bytes: usize,
+        cache: Arc<Mutex<Cache>>,
     ) -> io::Result<Self> {
+        let recovered = tail.is_some();
         let mut index = Vec::with_capacity(raw.tracks.len());
         for ((chunks, aggregates), lod) in raw.raw.into_iter().zip(raw.aggregates).zip(raw.lod) {
             index.push(TrackIndex {
@@ -640,7 +711,8 @@ impl Recording {
             checkpoints: raw.checkpoints,
             link_chunks: ChunkList::new(raw.links),
             recovered,
-            cache: Mutex::new(Cache::default()),
+            tail,
+            cache,
             budget: cache_bytes,
             reads: AtomicU64::new(0),
             read_bytes: AtomicU64::new(0),

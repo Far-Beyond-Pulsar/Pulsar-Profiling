@@ -28,7 +28,6 @@ doctest = false
 profiling_api = { path = "../profiling_api" }
 pulsar_boundary = { path = "../pulsar_boundary" }
 crossbeam-queue = "0.3"
-once_cell = "1.20"
 memmap2 = "0.9"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

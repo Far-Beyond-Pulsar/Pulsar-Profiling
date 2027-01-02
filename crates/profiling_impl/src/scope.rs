@@ -1,6 +1,6 @@
 //! RAII scope guard for profiling
 
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
@@ -63,7 +63,7 @@ pub(crate) const FNS_API: ScopeFnsApi = ScopeFnsApi {
 
 pub(crate) const UNSAFE_API: ScopeUnsafeApi = ScopeUnsafeApi { attach_host };
 
-static PROFILER: OnceCell<Profiler> = OnceCell::new();
+static PROFILER: OnceLock<Profiler> = OnceLock::new();
 static NEXT_SCOPE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// The host's profiler and scope-id allocator, once [`attach_host`] ran. A
@@ -141,8 +141,8 @@ pub(crate) fn interned_scope(prefix: &'static str, name: &'static str) -> Profil
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    static NAMES: OnceCell<Mutex<HashMap<(&'static str, &'static str), &'static str>>> =
-        OnceCell::new();
+    static NAMES: OnceLock<Mutex<HashMap<(&'static str, &'static str), &'static str>>> =
+        OnceLock::new();
     if !init_profiler().is_enabled() {
         return <ProfileScope as ProfileScopeImpl>::new_static("");
     }

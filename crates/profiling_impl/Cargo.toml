@@ -17,7 +17,6 @@ description = "The implementation of profiling_api: bodies and state, a cdylib t
 profiling_api = { path = "../profiling_api" }
 pulsar_boundary = { path = "../pulsar_boundary" }
 parking_lot = "0.12"
-crossbeam-channel = "0.5"
 crossbeam-queue = "0.3"
 serde = { version = "1.0.228", features = ["derive"] }
 rusqlite = { version = "0.43", features = ["bundled"] }

@@ -62,8 +62,9 @@ impl LoadNotice {
     }
 }
 
-/// The library `name` beside the executable, or one folder up (a test
-/// executable sits in `deps/`). On Android the process's executable is the
+/// The library `name` beside the executable, or in the build folder above a
+/// test executable (it sits in `deps/`, or from Cargo 1.100 in
+/// `build/<package>/<hash>/out/`). On Android the process's executable is the
 /// system's and an app's libraries are found by name alone.
 #[cfg(not(target_arch = "wasm32"))]
 fn library_path(name: &str) -> PathBuf {
@@ -81,7 +82,12 @@ fn library_path(name: &str) -> PathBuf {
     if beside.is_file() {
         return beside;
     }
-    match folder.parent().map(|parent| parent.join(&file)) {
+    let build = if folder.ends_with("out") {
+        folder.ancestors().nth(4)
+    } else {
+        folder.parent()
+    };
+    match build.map(|build| build.join(&file)) {
         Some(above) if above.is_file() => above,
         _ => beside,
     }

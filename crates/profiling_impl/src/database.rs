@@ -27,8 +27,8 @@ fn ensure_profiling_dir(project_path: &str) -> std::io::Result<PathBuf> {
 }
 
 fn generate_db_filename() -> String {
-    let now = chrono::Local::now();
-    format!("flamegraph_{}.db", now.format("%Y-%m-%d_%H-%M-%S"))
+    let now = jiff::ZonedDateTime::now();
+    format!("flamegraph_{}.db", now.strftime("%Y-%m-%d_%H-%M-%S"))
 }
 
 fn create_database(db_path: &Path) -> rusqlite::Result<Connection> {
@@ -84,10 +84,13 @@ fn create_database(db_path: &Path) -> rusqlite::Result<Connection> {
         [],
     )?;
 
-    let now = chrono::Local::now();
+    let now = jiff::ZonedDateTime::now();
     conn.execute(
         "INSERT OR REPLACE INTO session_metadata (key, value) VALUES (?, ?)",
-        params!["timestamp", now.to_rfc3339()],
+        params![
+            "timestamp",
+            now.strftime("%Y-%m-%dT%H:%M:%S%.f%:z").to_string()
+        ],
     )?;
 
     conn.execute(

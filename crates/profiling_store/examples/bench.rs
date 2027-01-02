@@ -381,6 +381,10 @@ fn run_record(path: &Path, seconds: f64) {
     drop(sink);
 
     let stop = Arc::new(AtomicBool::new(false));
+    #[expect(
+        clippy::needless_collect,
+        reason = "the producers must run while their events are drained"
+    )]
     let producers: Vec<_> = (0..4)
         .map(|_| {
             let stop = stop.clone();
